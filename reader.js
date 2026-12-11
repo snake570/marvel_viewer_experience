@@ -1,0 +1,710 @@
+(() => {
+  const current = () => {
+    const images = Array.from(document.querySelectorAll('img[alt^="Page "]'));
+    return images.find(image => /^Page \d+$/.test(image.alt) && !image.closest('[role="dialog"][aria-label="All Pages"]') &&
+      image.getBoundingClientRect().width > 0 && image.getBoundingClientRect().height > 0);
+  };
+  const pageNumber = image => Number(image.alt.slice(5));
+  function totalPages() {
+    const control = document.querySelector('[aria-label="All Pages"]');
+    const match = control?.textContent.match(/\/\s*(\d+)/);
+    if (match) return Number(match[1]);
+    const text = document.body.textContent.match(/Page\s+\d+\s+of\s+(\d+)/i);
+    return text ? Number(text[1]) : 0;
+  }
+  function attachReader(route,start,total) {
+
+    const host = document.createElement('comic-spread-reader');
+    const root = host.attachShadow({mode:'open'});
+    const imageLayer = start.parentElement?.parentElement;
+    if (!imageLayer) return;
+
+    const css = String.raw`
+      :host{all:initial;position:absolute;inset:0;display:grid;grid-template: minmax(0,1fr) / minmax(0,1fr);place-items:center;pointer-events:none;overflow:hidden}
+      :host(:not([data-active])){display:none}
+      .cover-background{position:absolute;inset:-10vmin;width:calc(100% + 20vmin);height:calc(100% + 20vmin);object-fit:cover;filter:blur(clamp(7px,2vmin,21px)) brightness(.62);pointer-events:none}
+      .cover-background[hidden]{display:none}
+      :host([data-background]) .book:has(> .page)::before,.turn-ambient{
+        content:"";position:absolute;inset:0 -36px -32px;pointer-events:none;
+        background:
+          radial-gradient(ellipse at center,rgb(0 0 0 / 37%),transparent 71%) center bottom / 100% 88px,
+          radial-gradient(ellipse at center,rgb(0 0 0 / 20%),transparent 71%) left 70% / 88px 92%,
+          radial-gradient(ellipse at center,rgb(0 0 0 / 20%),transparent 71%) right 70% / 88px 92%;
+        background-repeat:no-repeat
+      }
+      :host([data-background]) .book:has(> .page.center)::before{left:calc(25% - 36px);right:calc(25% - 36px)}
+      :host([data-spine]) .book:has(> .page.left + .page.right)::after,.turn-spine{
+        content:"";position:absolute;z-index:1;inset-block:var(--spine-inset,0%);left:50%;width:clamp(23.4px,6.5%,67.6px);
+        transform:translateX(-50%);pointer-events:none;
+        background:linear-gradient(to right,transparent,rgb(0 0 0 / 14%) 18%,rgb(0 0 0 / 62%) 36%,#000 49%,#000 51%,rgb(0 0 0 / 62%) 64%,rgb(0 0 0 / 14%) 82%,transparent);
+        opacity:.84
+      }
+      .turn-spine{transform:translateX(-50%)}
+      .turn-flat{position:absolute;inset:0;z-index:2;pointer-events:none}
+      :host(:not([data-spine])) .turn-spine,:host(:not([data-spine])) .turn-crease{display:none}
+      .turn-cast{position:absolute;inset:0;pointer-events:none;opacity:0;
+        background:linear-gradient(90deg,transparent 8%,rgb(10 7 13 / 76%) 48%,rgb(10 7 13 / 64%) 58%,transparent 95%)
+      }
+      .book{position:relative;width:var(--book-width);height:var(--book-height);perspective:1800px;user-select:none}
+      .page,.face{position:absolute;top:0;height:100%;overflow:hidden}
+      .page{width:50%}
+      .page img,.face img{display:block;width:100%;height:100%;object-fit:contain;pointer-events:none}
+      .left{left:0}.right{left:50%}.center{left:25%}.wide{left:0;width:100%}
+      .left img,.face.back img{object-position:right center}
+      .right img,.face.front img{object-position:left center}
+      .page.half img,.face.wide-texture img{position:absolute;top:0;object-position:center}
+      .page.half img{width:200%;max-width:none}
+      .page.half.right img{left:-100%}
+      .stack,.leaf{position:absolute;inset:0;transform-style:preserve-3d}
+      .leaf{left:50%}
+      .strip{position:absolute;left:0;top:0;height:100%;transform-origin:left center;transform-style:preserve-3d}
+      .face{inset:0;width:100%;backface-visibility:hidden}
+      .face img{position:absolute;top:0;max-width:none}
+      .turn-crease{position:absolute;inset-inline:0;pointer-events:none;background-repeat:no-repeat;
+        background-image:linear-gradient(var(--crease-direction),#000,rgb(0 0 0 / 62%) calc(var(--crease-width)*.28),rgb(0 0 0 / 14%) calc(var(--crease-width)*.64),transparent var(--crease-width))
+      }
+      .front .turn-crease{--crease-direction:to right}
+      .back .turn-crease{--crease-direction:to left}
+      .back{transform:rotateY(180deg)}
+      .paper-half{position:absolute;top:0;height:100%}
+      .blank-paper{position:absolute;inset-block:0;left:0;margin-block:auto;background:#fff;pointer-events:none}
+    `;
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(css);
+    root.adoptedStyleSheets = [sheet];
+    const book = document.createElement('div');
+    book.className = 'book';
+    host.setAttribute('aria-hidden','true');
+    const backdrop = document.createElement('img');
+    backdrop.className = 'cover-background';
+    backdrop.alt = '';
+    backdrop.hidden = true;
+    root.append(backdrop,book);
+
+    const nativeStyle = new CSSStyleSheet();
+    nativeStyle.replaceSync(`:has(> comic-spread-reader[data-active]) > :not(comic-spread-reader) { opacity: 0 !important; } html[data-comic-spread-cover-probe] [data-testid="all-pages-backdrop"] { opacity: 0 !important; pointer-events: none !important; }
+      #viewer-more-menu .comic-spread-settings{border-top:1px solid #ffffff26;margin-top:4px;padding-top:3px}
+      #viewer-more-menu .comic-spread-settings button{justify-content:space-between;width:100%;gap:12px}
+      #viewer-more-menu .comic-spread-switch{position:relative;display:inline-block;flex:0 0 36px;height:21px;border-radius:999px;background:#696970;transition:background .15s ease}
+      #viewer-more-menu .comic-spread-switch::after{content:"";position:absolute;top:2px;left:2px;width:17px;height:17px;border-radius:50%;background:white;box-shadow:0 1px 3px #0006;transition:transform .15s ease}
+      #viewer-more-menu [aria-checked="true"] .comic-spread-switch{background:#21864a}
+      #viewer-more-menu [aria-checked="true"] .comic-spread-switch::after{transform:translateX(15px)}
+      @media (prefers-reduced-motion:reduce){
+        #viewer-more-menu .comic-spread-switch,#viewer-more-menu .comic-spread-switch::after{transition:none}
+      }
+  `);
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets,nativeStyle];
+    imageLayer.append(host);
+
+    const lifetime = new AbortController();
+    const {signal} = lifetime;
+    let index = null;
+    let spread = [];
+    let busy = false;
+    let animation = null;
+    let nativeClick = false;
+    let nativePage = null;
+    const background = {
+      title:'Background',
+      enabledKey:'comic-spread:cover-background',
+      enabled:false,render() { paintBackground(); if (background.enabled) loadCover(); }
+    };
+    const spine = {
+      title:'Spine Shadow',
+      enabledKey:'comic-spread:spine-shadow',
+      enabled:true,render:paintSpine
+    };
+    for (const setting of [background,spine]) {
+      try {
+        const saved = localStorage.getItem(setting.enabledKey);
+        if (saved !== null) setting.enabled = saved === 'enabled';
+      } catch {}
+    }
+    function paintSpine() {
+      host.toggleAttribute('data-spine',spine.enabled);
+    }
+    paintSpine();
+    let coverSource = '';
+    let coverTask = null;
+    let menuItem = null;
+    const coverDialog = () => document.querySelector('[role="dialog"][aria-label="All Pages"]');
+
+    function rememberCover(image) {
+      if (!image || coverSource) return;
+      const url = image.currentSrc || image.getAttribute('src');
+      if (url) {
+        coverSource = url;
+        if (background.enabled) paintBackground();
+      }
+    }
+
+    function paintBackground() {
+      const visible = background.enabled && !!coverSource;
+      host.toggleAttribute('data-background',visible);
+      if (visible && backdrop.getAttribute('src') !== coverSource) backdrop.src = coverSource;
+      backdrop.hidden = !visible;
+    }
+
+    function loadCover() {
+      if (!background.enabled || coverSource || coverTask || signal.aborted) return;
+      const cover = current();
+      if (cover && pageNumber(cover) === 1) {
+        rememberCover(cover);
+        return;
+      }
+      const existingDialog = coverDialog();
+      const button = document.querySelector('button[aria-label="All Pages"]');
+      if (!existingDialog && !button) return;
+
+      const focusBefore = document.activeElement;
+      const html = document.documentElement;
+      if (!existingDialog) html.setAttribute('data-comic-spread-cover-probe','');
+      let resolveTask;
+      coverTask = new Promise(resolve => { resolveTask = resolve; });
+      let ownDialog;
+      let timer;
+      const finish = () => {
+        watch.disconnect();
+        clearTimeout(timer);
+        signal.removeEventListener('abort',finish);
+        if (ownDialog?.isConnected) {
+          const restoreFocus = ownDialog.contains(document.activeElement);
+          ownDialog.querySelector('[data-testid="all-pages-close"]')?.click();
+          if (restoreFocus && focusBefore?.isConnected) focusBefore.focus({preventScroll:true});
+        }
+        html.removeAttribute('data-comic-spread-cover-probe');
+        coverTask = null;
+        resolveTask();
+      };
+      function inspect() {
+        const dialog = coverDialog();
+        if (!dialog) return;
+        if (!existingDialog) ownDialog = dialog;
+        rememberCover(dialog.querySelector('button[aria-label="Page 1"] img'));
+        if (coverSource) finish();
+      }
+      const watch = new MutationObserver(inspect);
+      watch.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['src','srcset']});
+      signal.addEventListener('abort',finish,{once:true});
+      timer = setTimeout(finish,3500);
+      if (!existingDialog) button.click();
+      inspect();
+    }
+
+    function updateMenu() {
+      const menu = document.querySelector('#viewer-more-menu[role="menu"]');
+      if (!menu || menu.contains(menuItem)) return;
+      const sample = menu.querySelector('button[role="menuitem"]');
+      if (!sample) return;
+
+      const settings = document.createElement('div');
+      for (const setting of [background,spine]) {
+        const group = document.createElement('div');
+        group.className = 'comic-spread-settings';
+        group.setAttribute('role','group');
+        group.setAttribute('aria-label',setting.title + ' settings');
+
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = sample.className;
+        button.setAttribute('role','menuitemcheckbox');
+        button.setAttribute('aria-label',setting.title);
+        button.tabIndex = -1;
+        const label = document.createElement('span');
+        label.className = sample.querySelector('span')?.className || '';
+        label.textContent = setting.title;
+        const track = document.createElement('span');
+        track.className = 'comic-spread-switch';
+        track.setAttribute('aria-hidden','true');
+        button.append(label,track);
+
+        group.append(button);
+        settings.append(group);
+        button.setAttribute('aria-checked',String(setting.enabled));
+
+        button.addEventListener('click',event => {
+          event.stopPropagation();
+          setting.enabled = !setting.enabled;
+          try { localStorage.setItem(setting.enabledKey,setting.enabled ? 'enabled' : 'disabled'); } catch {}
+          button.setAttribute('aria-checked',String(setting.enabled));
+          setting.render();
+        },{signal});
+      }
+
+      menuItem = settings;
+      menu.append(settings);
+    }
+
+    const landscape = new Map();
+    const isWide = image => image.naturalWidth / image.naturalHeight >= 1.18;
+    let last = null;
+
+    async function wideAt(number) {
+      if (!landscape.has(number)) await reach(number);
+      return landscape.get(number);
+    }
+
+    async function spreadStart(number) {
+      if (number <= 1 || number === total || await wideAt(number)) return number;
+      let anchor = number - 1;
+      while (anchor > 1 && !await wideAt(anchor)) anchor--;
+      const firstPortrait = anchor + 1;
+      return number - (number - firstPortrait) % 2;
+    }
+
+    const nativeMode = () => !!document.querySelector('[aria-label="Zoom out"][aria-pressed="true"],[aria-label="Zoom"][aria-pressed="true"],[data-testid="smart-panel-toggle"][aria-pressed="true"]');
+
+    function close() {
+      if (signal.aborted) return;
+      lifetime.abort();
+      animation?.cancel();
+      resize.disconnect();
+      sync.disconnect();
+      menuItem?.remove();
+      document.adoptedStyleSheets = document.adoptedStyleSheets.filter(sheet => sheet !== nativeStyle);
+      host.remove();
+    }
+    host.addEventListener('close-reader',close,{signal});
+
+    function readPage(number) {
+      return new Promise((resolve,reject) => {
+        let timer;
+        const settle = (error,image) => {
+          clearTimeout(timer);
+          observer.disconnect();
+          document.removeEventListener('load',check,true);
+          signal.removeEventListener('abort',abort);
+          if (error) reject(error);
+          else resolve(image);
+        };
+        const abort = () => settle(new Error('已關閉'));
+        function check() {
+          if (location.pathname !== route) return abort();
+          const image = current();
+          if (image && pageNumber(image) === number && image.complete && image.naturalWidth) {
+            if (number === 1) rememberCover(image);
+            const copy = new Image();
+            copy.alt = '第 ' + number + ' 頁';
+            copy.src = image.currentSrc || image.src;
+            settle(null,copy);
+          }
+        }
+        const observer = new MutationObserver(check);
+        observer.observe(document.body,{subtree:true, childList:true, attributes:true, attributeFilter:['src','alt']});
+        document.addEventListener('load',check,true);
+        signal.addEventListener('abort',abort,{once:true});
+        timer = setTimeout(() => settle(new Error('原站漫畫頁載入逾時，請再試一次。')),7000);
+        check();
+      });
+    }
+
+    async function reach(number) {
+      while (!signal.aborted && location.pathname === route && !nativeMode()) {
+        const visible = current();
+        if (!visible) throw new Error('找不到目前的漫畫頁。');
+        const active = pageNumber(visible);
+        if (active === number) {
+          const copy = await readPage(number);
+          await copy.decode();
+          landscape.set(number,isWide(copy));
+          return copy;
+        }
+        const forward = active < number;
+        const step = forward ? 1 : -1;
+        // Site chrome may be hidden, but the reading surface still provides two navigation zones.
+        const labels = forward ? ['Next page','Next'] : ['Previous page','Previous'];
+        const control = labels.map(label => document.querySelector('[aria-label="' + label + '"]'))
+          .find(element => element && !element.disabled && element.getAttribute('aria-disabled') !== 'true');
+        if (!control) throw new Error('找不到原站的翻頁控制。');
+        const moved = readPage(active + step);
+        nativeClick = true;
+        try {
+          control.click();
+        } finally {
+          nativeClick = false;
+        }
+        await moved;
+      }
+      throw new Error('已離開此漫畫。');
+    }
+
+    function isSingleCover(images,number) {
+      return images.length === 1 && (number === 1 || number === total) && !isWide(images[0]);
+    }
+
+    const regularPageRatio = .655;
+
+    function bookSize(images,number) {
+      const single = isSingleCover(images,number);
+      const pageRatio = single ? images[0].naturalWidth / images[0].naturalHeight : regularPageRatio;
+      const availableWidth = Math.max(0,imageLayer.clientWidth - 16);
+      const availableHeight = Math.max(0,imageLayer.clientHeight - 16);
+      const height = Math.min(availableHeight,availableWidth / (pageRatio * (single ? 1 : 2)));
+      // Keep the two page slots as the coordinate system even when only one is visible.
+      return {width:height * 2 * pageRatio,height};
+    }
+
+    function applyBookSize({width,height}) {
+      book.style.setProperty('--book-width',width + 'px');
+      book.style.setProperty('--book-height',height + 'px');
+    }
+
+    function spineInset(images,{width,height}) {
+      if (!height) return 0;
+      // The shared seam ends at the shorter rendered artwork, including object-fit letterboxing.
+      const commonHeight = Math.min(height,...images.map(image => width*image.naturalHeight/(2*image.naturalWidth)));
+      return (height-commonHeight)*50/height;
+    }
+
+    function sizeBook() {
+      if (animation || !spread.length) return;
+      const size = bookSize(spread,index);
+      applyBookSize(size);
+      book.style.setProperty('--spine-inset',spineInset(spread,size) + '%');
+    }
+    const resize = new ResizeObserver(sizeBook);
+    resize.observe(imageLayer);
+
+    function place(image,className) {
+      const element = document.createElement('div');
+      element.className = className;
+      if (image) {
+        const copy = image.cloneNode();
+        copy.alt = '';
+        element.append(copy);
+      }
+      return element;
+    }
+    function blankPaper(companion) {
+      const paper = place(null,'blank-paper');
+      const ratio = companion.naturalWidth/companion.naturalHeight;
+      paper.style.width = Math.min(1,ratio/regularPageRatio)*100 + '%';
+      paper.style.height = Math.min(1,regularPageRatio/ratio)*100 + '%';
+      return paper;
+    }
+
+    function staticPages(images, number) {
+      if (isWide(images[0])) return [place(images[0],'page wide')];
+      if (isSingleCover(images,number)) return [place(images[0],'page center')];
+      const right = place(images[1],'page right');
+      if (!images[1]) right.append(blankPaper(images[0]));
+      return [place(images[0],'page left'),right];
+    }
+
+    async function flip(target, incoming, direction) {
+      if (!spread.length || !direction || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      const forward = direction > 0;
+      const earlier = forward ? spread : incoming;
+      const later = forward ? incoming : spread;
+      const earlierWide = isWide(earlier[0]);
+      const earlierPage = forward ? index : target;
+      const laterPage = forward ? target : index;
+      const opensCover = isSingleCover(earlier,earlierPage);
+      const closesCover = isSingleCover(later,laterPage);
+      const earlierSize = bookSize(earlier,earlierPage);
+      const laterSize = bookSize(later,laterPage);
+      const laterWide = isWide(later[0]);
+      const earlierNeedsBlank = earlier.length === 1 && !opensCover && !earlierWide;
+      const laterNeedsBlank = later.length === 1 && !closesCover && !laterWide;
+      const left = place(opensCover ? null : earlier[0],earlierWide ? 'page half left' : 'page left');
+      const right = place(laterWide ? later[0] : later[1],laterWide ? 'page half right' : 'page right');
+      if (laterNeedsBlank) right.append(blankPaper(later[0]));
+      const rightReveal = earlierNeedsBlank && right.firstElementChild ? [] : null;
+      const stack = document.createElement('div');
+      stack.className = 'stack';
+      const leaf = document.createElement('div');
+      leaf.className = 'leaf';
+      leaf.setAttribute('aria-hidden','true');
+      if (!earlierSize.width || !earlierSize.height || !laterSize.width || !laterSize.height) return;
+      const ambient = background.enabled && coverSource ? place(null,'turn-ambient') : null;
+      const hadSpine = earlier.length === 2 || earlierNeedsBlank;
+      const hasSpine = later.length === 2 || laterNeedsBlank;
+      const seam = spine.enabled && (hadSpine || hasSpine) ? place(null,'turn-spine') : null;
+      const flatLayer = seam ? place(null,'turn-flat') : null;
+      const flatSeam = flatLayer ? place(null,'turn-spine') : null;
+      if (flatLayer) flatLayer.append(flatSeam);
+      const receivers = [];
+      if (ambient || spine.enabled) {
+        for (const [page,side] of [[left,-1],[right,1]]) {
+          if (!page.firstElementChild) continue;
+          const cast = place(null,'turn-cast');
+          page.append(cast);
+          receivers.push({cast,side,frames:[]});
+        }
+      }
+      if (ambient) stack.append(ambient);
+      stack.append(left,right);
+      if (seam) stack.append(seam);
+      stack.append(leaf);
+      if (flatLayer) book.replaceChildren(stack,flatLayer);
+      else book.replaceChildren(stack);
+      applyBookSize(earlierSize);
+      const width = earlierSize.width / 2;
+      const strips = 22;
+      const stripWidth = width / strips;
+      const frameCount = 45;
+      const timing = {duration:720,easing:'cubic-bezier(.44,.04,.24,1)',fill:'both',direction:forward?'normal':'reverse'};
+      const creaseWidth = Math.max(23.4,Math.min(67.6,earlierSize.width*.065))/2;
+      const creaseFrames = [];
+      const groundFrames = [];
+      const flatFrames = [];
+      // A full-width illustration has no seam of its own. Keep the other spread's height during the fade.
+      const fromInset = hadSpine ? spineInset(earlier,earlierSize) : spineInset(later,laterSize);
+      const toInset = hasSpine ? spineInset(later,laterSize) : fromInset;
+      function face(image,side,sampleOffset,wide,nearHinge,companion) {
+        const element = place(image,'face '+side+(wide ? ' wide-texture' : ''));
+        if (companion) {
+          const sheet = place(null,'paper-half');
+          sheet.style.width = width + 'px';
+          sheet.style.left = -sampleOffset + 'px';
+          sheet.append(blankPaper(companion));
+          element.append(sheet);
+        } else if (image) {
+          const texture = element.firstElementChild;
+          texture.style.width = (wide ? 2*width : width) + 'px';
+          texture.style.left = -(sampleOffset+(wide && side === 'front' ? width : 0)) + 'px';
+        }
+        const source = image || companion;
+        if (source && seam && nearHinge) {
+          // Carry the fold shading on the paper as its face lifts above the spine.
+          const crease = place(null,'turn-crease');
+          const paintedHeight = Math.min(earlierSize.height,(wide ? 2*width : width)*source.naturalHeight/source.naturalWidth);
+          crease.style.insetBlock = (earlierSize.height-paintedHeight)/2 + 'px';
+          crease.style.backgroundSize = width + 'px 100%';
+          crease.style.backgroundPositionX = -sampleOffset + 'px';
+          crease.style.setProperty('--crease-width',creaseWidth + 'px');
+          element.append(crease);
+        }
+        return element;
+      }
+      const panels = Array.from({length:strips},(_,i) => {
+        const strip = document.createElement('div');
+        strip.className = 'strip';
+        // Overlap neighbouring slices by a subpixel to hide antialiasing gaps.
+        const sliceWidth = i === strips-1 ? stripWidth : stripWidth+.8;
+        strip.style.width = sliceWidth + 'px';
+        const frontImage = opensCover || earlierWide ? earlier[0] : earlier[1];
+        const nearHinge = i*stripWidth < creaseWidth;
+        const front = face(frontImage,'front',i*stripWidth,earlierWide,nearHinge,earlierNeedsBlank ? earlier[0] : null);
+        const back = face(later[0],'back',width-i*stripWidth-sliceWidth,laterWide,nearHinge);
+        strip.append(front,back);
+        leaf.append(strip);
+        return {strip,frames:[],shadows:[]};
+      });
+      // Integrate the angle of each section along the width, so adjoining strips stay connected.
+      for (let frame=0;frame<=frameCount;frame++) {
+        const progress = frame / frameCount;
+        const lift = Math.sin(Math.PI*progress);
+        if (seam) {
+          const inset = (fromInset + (toInset-fromInset)*progress) + '%';
+          const strength = .84*((hadSpine ? 1-progress : 0) + (hasSpine ? progress : 0));
+          const distanceFromRest = Math.min(progress,1-progress);
+          const flatShare = Math.max(0,Math.min(1,(.22-distanceFromRest)/.14));
+          const over = strength*flatShare;
+          // Keep the composite density stable as the stationary and paper shadows crossfade.
+          const under = (strength-over)/(1-over);
+          flatFrames.push({top:inset,bottom:inset,opacity:over});
+          groundFrames.push({top:inset,bottom:inset,opacity:under});
+          creaseFrames.push({opacity:under});
+        }
+        let x = 0;
+        let z = 0;
+        for (const [i,panel] of panels.entries()) {
+          const angle = Math.PI*progress + .86*lift*(i/(strips-1)-.45);
+          panel.frames.push({transform:'translate3d('+x+'px,0,'+z+'px) rotateY('+(-angle)+'rad)'});
+          panel.shadows.push({filter:'brightness(' + (1-.36*lift*(.3+.7*Math.abs(Math.sin(angle)))) + ')'});
+          x += stripWidth*Math.cos(angle);
+          z += stripWidth*Math.sin(angle);
+        }
+        if (rightReveal) {
+          // The uncovered area starts at the outer edge of the new right page.
+          // Suppress an early half-spread by exposing only what the leaf has cleared.
+          const covered = 100*Math.min(1,Math.max(0,x/width));
+          rightReveal.push({clipPath:'inset(0 0 0 ' + (frame === 0 ? 100 : covered) + '%)'});
+        }
+        // Project the raised leaf onto the exposed pages and soften the shadow as the leaf rises.
+        const shadowCenter = .76*x + .14*z;
+        const shadowScale = .19 + .47*lift;
+        for (const receiver of receivers) {
+          const offset = shadowCenter-receiver.side*width/2;
+          receiver.frames.push({
+            transform:'translateX(' + offset + 'px) scaleX(' + shadowScale + ')',
+            opacity:.52*lift
+          });
+        }
+      }
+      for (const receiver of receivers) receiver.cast.animate(receiver.frames,timing);
+      if (rightReveal) right.animate(rightReveal,timing);
+
+      if (ambient) {
+        ambient.animate([
+          {left:opensCover ? 'calc(50% - 36px)' : '-36px',right:'-36px'},
+          {left:'-36px',right:closesCover ? 'calc(50% - 36px)' : '-36px'}
+        ],timing);
+      }
+      if (seam) {
+        seam.animate(groundFrames,timing);
+        flatSeam.animate(flatFrames,timing);
+      }
+      for (const panel of panels) {
+        panel.strip.animate(panel.frames,timing);
+        for (const artwork of panel.strip.querySelectorAll('img,.blank-paper')) artwork.animate(panel.shadows,timing);
+        for (const crease of panel.strip.querySelectorAll('.turn-crease')) crease.animate(creaseFrames,timing);
+      }
+      if (opensCover) {
+        right.animate([{opacity:0},{opacity:0,offset:.24},{opacity:1,offset:.62},{opacity:1}],timing);
+      }
+      if (closesCover) left.animate([{opacity:1},{opacity:1,offset:.40},{opacity:0}],timing);
+      const scaleX = laterSize.width / earlierSize.width;
+      const scaleY = laterSize.height / earlierSize.height;
+      const stackFrames = [
+        {transform:'scale(1,1) translateX(' + (opensCover ? -25 : 0) + '%)'},
+        {transform:'scale(' + scaleX + ',' + scaleY + ') translateX(' + (closesCover ? 25 : 0) + '%)'}
+      ];
+      if (flatLayer) flatLayer.animate(stackFrames,timing);
+      animation = stack.animate(stackFrames,timing);
+      await animation.finished.catch(() => {});
+      animation = null;
+    }
+
+    async function show(target,direction=0) {
+      if (busy || signal.aborted || nativeMode() || target < 1 || target > total) return;
+      busy = true;
+      try {
+        if (direction <= 0) target = await spreadStart(target);
+        const firstImage = await reach(target);
+        const images = [firstImage];
+        if (target > 1 && target + 1 < total && !isWide(firstImage)) {
+          if (!landscape.get(target + 1)) {
+            const adjacent = await reach(target + 1);
+            if (!isWide(adjacent)) images.push(adjacent);
+            else await reach(target);
+          }
+        }
+        if (signal.aborted) return;
+        if (nativeMode()) return;
+        await flip(target,images,direction);
+        if (signal.aborted || nativeMode()) return;
+        index = target;
+        last = target + images.length - 1;
+        spread = images;
+        sizeBook();
+        book.replaceChildren(...staticPages(spread,index));
+        nativePage = last;
+        host.setAttribute('data-active','');
+        loadCover();
+      } catch (error) {
+        if (!signal.aborted && !nativeMode()) {
+          console.warn('Comic Spread:',error.message);
+          close();
+        }
+      } finally {
+        busy = false;
+        if (!signal.aborted) reconcile();
+      }
+    }
+
+    function turn(direction) {
+      if (nativeMode()) return false;
+      if (busy) return true;
+      if (index === null) return false;
+      const target = direction > 0 ? last + 1 : index - 1;
+      if (target < 1 || target > total) return false;
+      void show(target,direction);
+      return true;
+    }
+
+    function reconcile() {
+      if (location.pathname !== route) {
+        close();
+        return;
+      }
+      if (nativeMode()) {
+        host.removeAttribute('data-active');
+        animation?.cancel();
+        nativePage = null;
+        return;
+      }
+      const image = current();
+      if (busy || !image || !image.complete || !image.naturalWidth) return;
+      const layer = image.parentElement?.parentElement;
+      if (layer !== imageLayer) {
+        close();
+        if (activeRoute === route) {
+          activeRoute = undefined;
+          detach = null;
+          queueMicrotask(applyWhenReady);
+        }
+        return;
+      }
+      const number = pageNumber(image);
+      if (number !== nativePage) void show(number);
+    }
+
+    const sync = new MutationObserver(records => {
+      if (records.some(record => record.target !== host && !root.contains(record.target))) {
+        updateMenu();
+        reconcile();
+      }
+    });
+    sync.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['src','alt','aria-pressed','aria-label']});
+    document.addEventListener('load',reconcile,{capture:true,signal});
+    window.addEventListener('popstate',reconcile,{signal});
+    window.addEventListener('click',event => {
+      if (nativeClick) return;
+      const control = event.target instanceof Element && event.target.closest(
+        '[aria-label="Previous page"],[aria-label="Next page"],[aria-label="Previous"],[aria-label="Next"]'
+      );
+      if (!control || !imageLayer.parentElement?.contains(control)) return;
+      if (!turn(control.getAttribute('aria-label').startsWith('Next') ? 1 : -1)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    },{capture:true,signal});
+    window.addEventListener('keydown',event => {
+      const menu = menuItem?.closest('#viewer-more-menu');
+      if (menu) {
+        if (menu.contains(event.target) && ['ArrowUp','ArrowDown','Home','End'].includes(event.key)) {
+          const items = [...menu.querySelectorAll('[role="menuitem"],[role="menuitemcheckbox"]')];
+          const current = items.indexOf(event.target.closest('[role^="menuitem"],input'));
+          const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length-1
+            : (current + (event.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length;
+          items[next]?.focus();
+          event.preventDefault();
+          event.stopImmediatePropagation();
+        }
+        return;
+      }
+      if (!['ArrowLeft','ArrowRight'].includes(event.key) || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.target instanceof Element && event.target.closest('input,textarea,select,[contenteditable],[role="dialog"],[role="slider"]')) return;
+      if (!turn(event.key === 'ArrowRight' ? 1 : -1)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    },{capture:true,signal});
+    updateMenu();
+    void show(pageNumber(start));
+    return close;
+  }
+
+  let activeRoute;
+  let detach;
+  function applyWhenReady() {
+    const route = location.pathname;
+    if (route === activeRoute) return;
+    if (detach) {
+      detach();
+      detach = null;
+      activeRoute = undefined;
+    }
+    if (!route.startsWith('/viewer/')) return;
+    const start = current();
+    const total = totalPages();
+    if (!start || !total || !start.parentElement?.parentElement) return;
+    activeRoute = route;
+    detach = attachReader(route,start,total);
+  }
+  const routeObserver = new MutationObserver(applyWhenReady);
+  routeObserver.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['alt','src']});
+  window.addEventListener('popstate',applyWhenReady);
+  window.navigation?.addEventListener('navigatesuccess',applyWhenReady);
+  applyWhenReady();
+})();
