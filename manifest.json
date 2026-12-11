@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "漫畫翻頁｜Comic Spread",
+  "name": "Comic Spread",
   "version": "1.0.0",
-  "description": "在 Marvel Comics 網頁閱讀器以封面單頁、內頁跨頁和 3D 動畫翻閱。",
+  "description": "Two-page spreads and animated page turns for the Marvel Comics web reader.",
   "content_scripts": [
     {
       "matches": [

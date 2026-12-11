@@ -277,14 +277,14 @@
           if (error) reject(error);
           else resolve(image);
         };
-        const abort = () => settle(new Error('已關閉'));
+        const abort = () => settle(new Error('Reader closed'));
         function check() {
           if (location.pathname !== route) return abort();
           const image = current();
           if (image && pageNumber(image) === number && image.complete && image.naturalWidth) {
             if (number === 1) rememberCover(image);
             const copy = new Image();
-            copy.alt = '第 ' + number + ' 頁';
+            copy.alt = 'Page ' + number;
             copy.src = image.currentSrc || image.src;
             settle(null,copy);
           }
@@ -293,7 +293,7 @@
         observer.observe(document.body,{subtree:true, childList:true, attributes:true, attributeFilter:['src','alt']});
         document.addEventListener('load',check,true);
         signal.addEventListener('abort',abort,{once:true});
-        timer = setTimeout(() => settle(new Error('原站漫畫頁載入逾時，請再試一次。')),7000);
+        timer = setTimeout(() => settle(new Error('The page took too long to load. Try again.')),7000);
         check();
       });
     }
@@ -301,7 +301,7 @@
     async function reach(number) {
       while (!signal.aborted && location.pathname === route && !nativeMode()) {
         const visible = current();
-        if (!visible) throw new Error('找不到目前的漫畫頁。');
+        if (!visible) throw new Error('Could not find the current page.');
         const active = pageNumber(visible);
         if (active === number) {
           const copy = await readPage(number);
@@ -315,7 +315,7 @@
         const labels = forward ? ['Next page','Next'] : ['Previous page','Previous'];
         const control = labels.map(label => document.querySelector('[aria-label="' + label + '"]'))
           .find(element => element && !element.disabled && element.getAttribute('aria-disabled') !== 'true');
-        if (!control) throw new Error('找不到原站的翻頁控制。');
+        if (!control) throw new Error("Could not find the site's page controls.");
         const moved = readPage(active + step);
         nativeClick = true;
         try {
@@ -325,7 +325,7 @@
         }
         await moved;
       }
-      throw new Error('已離開此漫畫。');
+      throw new Error('This comic is no longer open.');
     }
 
     function isSingleCover(images,number) {
