@@ -11,9 +11,11 @@ Two-page reading for the Marvel Comics web reader in Chrome and Edge.
 
 ## Reading
 
-The front cover opens on its own. Portrait pages appear in pairs through the end of the issue. Wide artwork fills the spread. An unpaired page gets a blank page on the right.
+The front cover opens on its own. Portrait pages appear in pairs. If the last page has no partner, it sits in the center. Wide artwork fills the spread. A blank page may appear before a wide illustration to keep it intact.
 
-Use the arrow keys or the site's page controls to turn pages. Select the left or right book icon to zoom in on that page. Drag or scroll to read, then select the minus icon or press Escape to return to the spread.
+Use Left and Right to turn pages. Press Up to show the controls or Down to hide them.
+
+Select the left or right book icon to zoom in on that page. Drag or scroll to read, then select the minus icon or press Escape to return to the spread.
 
 Open **More** to toggle **Background** and **Spine Shadow**. The reader saves these preferences locally in your browser.
 

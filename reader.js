@@ -425,7 +425,7 @@
           if (signal.aborted) return;
           await setSiteZoom(true);
           alignPage(current());
-          zoomSide = isWide(spread[0]) || isSingleCover(spread,index) ? 'single' :
+          zoomSide = isWide(spread[0]) || isCenteredSingle(spread,index) ? 'single' :
             target === index ? 'left' : 'right';
         }
         resetTop();
@@ -462,7 +462,7 @@
         restoreZoomButton();
         return;
       }
-      const sides = isWide(spread[0]) || isSingleCover(spread,index) ? ['single'] : ['left','right'];
+      const sides = isWide(spread[0]) || isCenteredSingle(spread,index) ? ['single'] : ['left','right'];
       if (zoomOriginal !== original || zoomButtons.length !== sides.length || zoomButtons.some(button => !button.isConnected)) {
         restoreZoomButton();
         zoomOriginal = original;
@@ -579,14 +579,14 @@
       throw new Error('Reader closed.');
     }
 
-    function isSingleCover(images,number) {
-      return number === 1 && images.length === 1 && !isWide(images[0]);
+    function isCenteredSingle(images,number) {
+      return (number === 1 || number === total) && images.length === 1 && !isWide(images[0]);
     }
 
     const regularPageRatio = .655;
 
     function bookSize(images,number) {
-      const single = isSingleCover(images,number);
+      const single = isCenteredSingle(images,number);
       const pageRatio = single ? images[0].naturalWidth / images[0].naturalHeight : regularPageRatio;
       const availableWidth = Math.max(0,imageLayer.clientWidth - 16);
       const availableHeight = Math.max(0,imageLayer.clientHeight - 16);
@@ -636,7 +636,7 @@
 
     function staticPages(images, number) {
       if (isWide(images[0])) return [place(images[0],'page wide')];
-      if (isSingleCover(images,number)) return [place(images[0],'page center')];
+      if (isCenteredSingle(images,number)) return [place(images[0],'page center')];
       const right = place(images[1],'page right');
       if (!images[1]) right.append(blankPaper(images[0]));
       return [place(images[0],'page left'),right];
@@ -650,12 +650,13 @@
       const earlierWide = isWide(earlier[0]);
       const earlierPage = forward ? index : target;
       const laterPage = forward ? target : index;
-      const opensCover = isSingleCover(earlier,earlierPage);
+      const opensCover = isCenteredSingle(earlier,earlierPage);
+      const endsSingle = isCenteredSingle(later,laterPage);
       const earlierSize = bookSize(earlier,earlierPage);
       const laterSize = bookSize(later,laterPage);
       const laterWide = isWide(later[0]);
       const earlierNeedsBlank = earlier.length === 1 && !opensCover && !earlierWide;
-      const laterNeedsBlank = later.length === 1 && !laterWide;
+      const laterNeedsBlank = later.length === 1 && !laterWide && !endsSingle;
       const left = place(opensCover ? null : earlier[0],earlierWide ? 'page half left' : 'page left');
       const right = place(laterWide ? later[0] : later[1],laterWide ? 'page half right' : 'page right');
       if (laterNeedsBlank) right.append(blankPaper(later[0]));
@@ -789,7 +790,7 @@
       if (ambient) {
         ambient.animate([
           {left:opensCover ? 'calc(50% - 36px)' : '-36px',right:'-36px'},
-          {left:'-36px',right:'-36px'}
+          {left:'-36px',right:endsSingle ? 'calc(50% - 36px)' : '-36px'}
         ],timing);
       }
       if (seam) {
@@ -804,11 +805,14 @@
       if (opensCover) {
         right.animate([{opacity:0},{opacity:0,offset:.24},{opacity:1,offset:.62},{opacity:1}],timing);
       }
+      if (endsSingle) {
+        left.animate([{opacity:1},{opacity:1,offset:.38},{opacity:0,offset:.76},{opacity:0}],timing);
+      }
       const scaleX = laterSize.width / earlierSize.width;
       const scaleY = laterSize.height / earlierSize.height;
       const stackFrames = [
         {transform:'scale(1,1) translateX(' + (opensCover ? -25 : 0) + '%)'},
-        {transform:'scale(' + scaleX + ',' + scaleY + ') translateX(0%)'}
+        {transform:'scale(' + scaleX + ',' + scaleY + ') translateX(' + (endsSingle ? 25 : 0) + '%)'}
       ];
       if (flatLayer) flatLayer.animate(stackFrames,timing);
       animation = stack.animate(stackFrames,timing);
@@ -845,7 +849,15 @@
       } catch (error) {
         if (!signal.aborted && !nativeMode()) {
           console.warn('Comic Spread:',error.message);
-          close();
+          const visible = current();
+          if (spread.length && visible && pageNumber(visible) >= index && pageNumber(visible) <= last) {
+            // A native overlay may consume navigation without changing the page.
+            nativePage = pageNumber(visible);
+            host.setAttribute('data-active','');
+          } else {
+            failedImage = visible;
+            close();
+          }
         }
       } finally {
         host.removeAttribute('data-initializing');
@@ -854,7 +866,15 @@
       }
     }
 
+    function onEndScreen() {
+      if (last !== total) return false;
+      return !document.querySelector('button[aria-label="All Pages"]') ||
+        Array.from(document.querySelectorAll('section[aria-labelledby] h2'))
+          .some(title => /^up next in series$/i.test(title.textContent.trim()) && title.getClientRects().length);
+    }
+
     function turn(direction) {
+      if (onEndScreen()) return false;
       if (zoomChanging) return true;
       if (zoomSide && siteZoomed() && !smartPanel()) {
         const target = index + (zoomSide === 'right' ? 1 : 0) + direction;
@@ -872,6 +892,7 @@
     }
 
     function reconcile() {
+      if (signal.aborted) return;
       if (location.pathname !== route) {
         close();
         return;
@@ -910,11 +931,7 @@
       const layer = image.parentElement?.parentElement;
       if (layer !== imageLayer) {
         close();
-        if (activeRoute === route) {
-          activeRoute = undefined;
-          detach = null;
-          queueMicrotask(applyWhenReady);
-        }
+        queueMicrotask(applyWhenReady);
         return;
       }
       const number = pageNumber(image);
@@ -942,7 +959,8 @@
       event.stopImmediatePropagation();
     },{capture:true,signal});
     window.addEventListener('keydown',event => {
-      const menu = menuItem?.closest('#viewer-more-menu');
+      if (onEndScreen()) return;
+      const menu = menuItem?.isConnected && menuItem.closest('#viewer-more-menu');
       if (menu) {
         if (menu.contains(event.target) && ['ArrowUp','ArrowDown','Home','End'].includes(event.key)) {
           const items = [...menu.querySelectorAll('[role="menuitem"],[role="menuitemcheckbox"]')];
@@ -961,7 +979,21 @@
         event.stopImmediatePropagation();
         return;
       }
-      if (!['ArrowLeft','ArrowRight'].includes(event.key) || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+        if (event.shiftKey || event.isComposing || event.defaultPrevented ||
+            document.querySelector('dialog[open],[role="dialog"]:not([aria-hidden="true"])') ||
+            (event.target instanceof Element && event.target.closest(
+              'input,textarea,select,[contenteditable],[role="slider"],[role="menu"],[role="listbox"]'
+            ))) return;
+        const toggle = imageLayer.parentElement?.querySelector('[aria-label="Toggle UI"]');
+        if (!toggle || !nativeZoomButton()) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (!event.repeat && toolbarHidden() === (event.key === 'ArrowUp')) toggle.click();
+        return;
+      }
+      if (!['ArrowLeft','ArrowRight'].includes(event.key)) return;
       if (event.target instanceof Element && event.target.closest('input,textarea,select,[contenteditable],[role="dialog"],[role="slider"]')) return;
       if (!turn(event.key === 'ArrowRight' ? 1 : -1)) return;
       event.preventDefault();
@@ -969,29 +1001,47 @@
     },{capture:true,signal});
     updateMenu();
     void show(pageNumber(start));
-    return close;
+    return {route,host,imageLayer,close,reconcile};
   }
 
-  let activeRoute;
-  let detach;
+  let reader, failedImage;
   function applyWhenReady() {
     const route = location.pathname;
-    if (route === activeRoute) return;
-    if (detach) {
-      detach();
-      detach = null;
-      activeRoute = undefined;
+    // The end screen can replace the viewer without changing its URL.
+    if (reader) {
+      if (reader.route === route && reader.host.isConnected &&
+          reader.host.parentElement === reader.imageLayer) return;
+      if (reader.route !== route) failedImage = undefined;
+      reader.close();
+      reader = undefined;
     }
     if (!route.startsWith('/viewer/')) return;
     const start = current();
+    if (!start || start === failedImage || !start.parentElement?.parentElement) return;
     const total = totalPages();
-    if (!start || !total || !start.parentElement?.parentElement) return;
-    activeRoute = route;
-    detach = attachReader(route,start,total);
+    if (!total) return;
+    failedImage = undefined;
+    reader = attachReader(route,start,total);
+  }
+  let retryFrame, retryTimer;
+  function resumeReader() {
+    failedImage = undefined;
+    cancelAnimationFrame(retryFrame);
+    clearTimeout(retryTimer);
+    function check() {
+      applyWhenReady();
+      reader?.reconcile();
+    }
+    retryFrame = requestAnimationFrame(check);
+    retryTimer = setTimeout(check,450);
   }
   const routeObserver = new MutationObserver(applyWhenReady);
-  routeObserver.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['alt','src']});
-  window.addEventListener('popstate',applyWhenReady);
-  window.navigation?.addEventListener('navigatesuccess',applyWhenReady);
+  routeObserver.observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:['alt','src','hidden']});
+  document.addEventListener('load',event => {
+    if (!reader && event.target.matches?.('img[alt^="Page "]')) applyWhenReady();
+  },true);
+  window.addEventListener('pageshow',resumeReader);
+  window.addEventListener('popstate',resumeReader);
+  window.navigation?.addEventListener('navigatesuccess',resumeReader);
   applyWhenReady();
 })();
