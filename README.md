@@ -11,6 +11,10 @@ Two-page reading for the Marvel Comics web reader in Chrome and Edge.
 
 ## Reading
 
-Use the site's page controls and zoom. Covers and wide pages stay on their own. The **More** menu has switches for the cover background and spine shadow.
+The front cover opens on its own. Portrait pages appear in pairs through the end of the issue. Wide artwork fills the spread. An unpaired page gets a blank page on the right.
+
+Use the arrow keys or the site's page controls to turn pages. Select the left or right book icon to zoom in on that page. Drag or scroll to read, then select the minus icon or press Escape to return to the spread.
+
+Open **More** to toggle **Background** and **Spine Shadow**. The reader saves these preferences locally in your browser.
 
 Comic Spread is an independent extension. Site sign-in and access requirements apply.

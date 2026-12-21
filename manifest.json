@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Comic Spread",
-  "version": "1.0.0",
+  "version": "1.8.5",
   "description": "Two-page spreads and animated page turns for the Marvel Comics web reader.",
   "content_scripts": [
     {

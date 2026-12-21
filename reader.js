@@ -66,6 +66,8 @@
       .front .turn-crease{--crease-direction:to right}
       .back .turn-crease{--crease-direction:to left}
       .back{transform:rotateY(180deg)}
+      :host([data-zoom-switch]) .book{visibility:hidden}
+      .zoom-preview{position:absolute;top:0;left:0;width:100%;height:auto}
       .paper-half{position:absolute;top:0;height:100%}
       .blank-paper{position:absolute;inset-block:0;left:0;margin-block:auto;background:#fff;pointer-events:none}
     `;
@@ -82,7 +84,9 @@
     root.append(backdrop,book);
 
     const nativeStyle = new CSSStyleSheet();
-    nativeStyle.replaceSync(`:has(> comic-spread-reader[data-active]) > :not(comic-spread-reader) { opacity: 0 !important; } html[data-comic-spread-cover-probe] [data-testid="all-pages-backdrop"] { opacity: 0 !important; pointer-events: none !important; }
+    nativeStyle.replaceSync(`:has(> comic-spread-reader:is([data-active],[data-initializing])) > :not(comic-spread-reader) { opacity: 0 !important; } html[data-comic-spread-cover-probe] [data-testid="all-pages-backdrop"] { opacity: 0 !important; pointer-events: none !important; }
+      [data-comic-spread-native-zoom]{display:none!important}
+      :has(> * > comic-spread-reader[data-initializing]) :is([aria-label="Fast page navigation"],button[aria-label="All Pages"]){visibility:hidden}
       #viewer-more-menu .comic-spread-settings{border-top:1px solid #ffffff26;margin-top:4px;padding-top:3px}
       #viewer-more-menu .comic-spread-settings button{justify-content:space-between;width:100%;gap:12px}
       #viewer-more-menu .comic-spread-switch{position:relative;display:inline-block;flex:0 0 36px;height:21px;border-radius:999px;background:#696970;transition:background .15s ease}
@@ -94,6 +98,7 @@
       }
   `);
     document.adoptedStyleSheets = [...document.adoptedStyleSheets,nativeStyle];
+    host.setAttribute('data-initializing','');
     imageLayer.append(host);
 
     const lifetime = new AbortController();
@@ -145,12 +150,13 @@
       backdrop.hidden = !visible;
     }
 
-    function loadCover() {
-      if (!background.enabled || coverSource || coverTask || signal.aborted) return;
+    function loadCover(before) {
+      if (coverTask) return coverTask;
+      if (signal.aborted || (!before && (!background.enabled || coverSource))) return;
       const cover = current();
       if (cover && pageNumber(cover) === 1) {
         rememberCover(cover);
-        return;
+        if (!before) return;
       }
       const existingDialog = coverDialog();
       const button = document.querySelector('button[aria-label="All Pages"]');
@@ -160,11 +166,13 @@
       const html = document.documentElement;
       if (!existingDialog) html.setAttribute('data-comic-spread-cover-probe','');
       let resolveTask;
-      coverTask = new Promise(resolve => { resolveTask = resolve; });
+      const task = new Promise(resolve => { resolveTask = resolve; });
+      coverTask = task;
       let ownDialog;
       let timer;
       const finish = () => {
         watch.disconnect();
+        document.removeEventListener('load',inspect,true);
         clearTimeout(timer);
         signal.removeEventListener('abort',finish);
         if (ownDialog?.isConnected) {
@@ -181,14 +189,29 @@
         if (!dialog) return;
         if (!existingDialog) ownDialog = dialog;
         rememberCover(dialog.querySelector('button[aria-label="Page 1"] img'));
-        if (coverSource) finish();
+        let waiting = false;
+        for (let number = (before || 2)-1;number > 1;number--) {
+          if (!landscape.has(number)) {
+            const thumb = dialog.querySelector('button[aria-label="Page ' + number + '"] img');
+            if (thumb?.naturalWidth && thumb.naturalHeight) {
+              landscape.set(number,isWide(thumb));
+            } else if (thumb) {
+              thumb.loading = 'eager';
+              waiting = true;
+            }
+          }
+          if (landscape.get(number)) break;
+        }
+        if (!waiting && (before || coverSource)) finish();
       }
       const watch = new MutationObserver(inspect);
       watch.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['src','srcset']});
+      document.addEventListener('load',inspect,true);
       signal.addEventListener('abort',finish,{once:true});
-      timer = setTimeout(finish,3500);
+      timer = setTimeout(finish,before ? 1600 : 3500);
       if (!existingDialog) button.click();
       inspect();
+      return task;
     }
 
     function updateMenu() {
@@ -239,26 +262,250 @@
     const isWide = image => image.naturalWidth / image.naturalHeight >= 1.18;
     let last = null;
 
-    async function wideAt(number) {
-      if (!landscape.has(number)) await reach(number);
-      return landscape.get(number);
-    }
-
     async function spreadStart(number) {
-      if (number <= 1 || number === total || await wideAt(number)) return number;
-      let anchor = number - 1;
-      while (anchor > 1 && !await wideAt(anchor)) anchor--;
-      const firstPortrait = anchor + 1;
-      return number - (number - firstPortrait) % 2;
+      if (number <= 1) return number;
+      const active = current();
+      if (active && pageNumber(active) === number && active.naturalWidth && active.naturalHeight) {
+        landscape.set(number,isWide(active));
+      }
+      if (!landscape.has(number)) await reach(number);
+      if (landscape.get(number)) return number;
+
+      let anchor = number-1;
+      while (anchor > 1 && landscape.get(anchor) === false) anchor--;
+      if (anchor > 1 && !landscape.has(anchor)) await loadCover(number);
+      // Thumbnails can be unavailable. Use the nearest known wide page in that case.
+      anchor = number-1;
+      while (anchor > 1 && !landscape.get(anchor)) anchor--;
+      const firstPortrait = anchor+1;
+      return number-(number-firstPortrait)%2;
     }
 
-    const nativeMode = () => !!document.querySelector('[aria-label="Zoom out"][aria-pressed="true"],[aria-label="Zoom"][aria-pressed="true"],[data-testid="smart-panel-toggle"][aria-pressed="true"]');
+    const nativeZoomButton = () => imageLayer.parentElement?.querySelector(
+      'button:not([data-comic-zoom]):is([aria-label="Zoom"],[aria-label="Zoom out"])'
+    );
+    const siteZoomed = () => nativeZoomButton()?.getAttribute('aria-pressed') === 'true';
+    const smartPanel = () => !!document.querySelector('[data-testid="smart-panel-toggle"][aria-pressed="true"]');
+    const nativeMode = () => siteZoomed() || smartPanel();
+
+    let zoomSide;
+    let zoomChanging = false;
+    let zoomOriginal;
+    let zoomButtons = [];
+    const bookIcon = (right,selected) => '<svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><g' +
+      (right ? ' transform="translate(24 0) scale(-1 1)"' : '') +
+      '><path fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round" d="M12 6Q7.7 3.4 2 5v13q5.7-1.6 10 1 4.3-2.6 10-1V5q-5.7-1.6-10 1v13M3.7 4.7v12.9M20.3 4.7v12.9M18.6 4.5v12.9"/>' +
+      '<path fill="currentColor" stroke="none" fill-rule="evenodd" d="M5 4.5Q8.8 4 12 6v13q-3.2-2-7-1.5z ' +
+      (selected ? 'M5.8 10.9h5.4v1.2H5.8z' : 'M7.9 8.8h1.2v2.1h2.1v1.2H9.1v2.1H7.9v-2.1H5.8v-1.2h2.1z') +
+      '"/></g></svg>';
+
+    function setSiteZoom(enabled) {
+      if (siteZoomed() === enabled) return Promise.resolve();
+      const control = nativeZoomButton();
+      if (!control || control.disabled) return Promise.reject(new Error('Zoom is unavailable'));
+      return new Promise((resolve,reject) => {
+        const observer = new MutationObserver(check);
+        const timer = setTimeout(() => finish(new Error('Zoom did not respond')),1500);
+        function finish(error) {
+          observer.disconnect();
+          clearTimeout(timer);
+          signal.removeEventListener('abort',abort);
+          if (error) reject(error);
+          else resolve();
+        }
+        function abort() { finish(new Error('Reader closed')); }
+        function check() { if (siteZoomed() === enabled) finish(); }
+        signal.addEventListener('abort',abort,{once:true});
+        observer.observe(imageLayer.parentElement,{subtree:true,childList:true,attributes:true,attributeFilter:['aria-pressed','aria-label']});
+        control.click();
+        check();
+      });
+    }
+
+    function resetTop() {
+      for (let node = current()?.parentElement; node; node = node.parentElement) {
+        if (node.scrollTop) node.scrollTo({top:0,behavior:'instant'});
+        if (node === imageLayer.parentElement) break;
+      }
+    }
+
+    // Native zoom centers the image with a transform, independently of scrollTop.
+    let aligned, offset = 0, drag;
+    const alignment = new MutationObserver(positionPage);
+    const dimensions = new ResizeObserver(positionPage);
+    function releasePage() {
+      alignment.disconnect();
+      dimensions.disconnect();
+      aligned?.style.removeProperty('translate');
+      aligned = drag = undefined;
+      offset = 0;
+    }
+    function positionPage() {
+      if (!aligned) return;
+      const matrix = new DOMMatrixReadOnly(getComputedStyle(aligned).transform);
+      const limit = Math.max(0,aligned.offsetHeight * matrix.d - imageLayer.clientHeight);
+      offset = Math.max(0,Math.min(limit,offset));
+      const correction = -matrix.f-offset;
+      const previous = parseFloat(aligned.style.translate.split(' ')[1] || '0');
+      if (Math.abs(previous-correction) > .02) aligned.style.translate = '0px ' + correction + 'px';
+    }
+    function alignPage(image) {
+      releasePage();
+      if (!image) return;
+      aligned = image;
+      alignment.observe(image,{attributes:true,attributeFilter:['style','src']});
+      dimensions.observe(image);
+      dimensions.observe(imageLayer);
+      positionPage();
+    }
+    signal.addEventListener('abort',releasePage,{once:true});
+    const onSurface = event => aligned && !zoomChanging &&
+      (imageLayer.contains(event.target) || event.target.closest('[data-testid^="click-zone"]'));
+    window.addEventListener('wheel',event => {
+      if (!onSurface(event) || event.ctrlKey || !event.deltaY) return;
+      offset += event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? imageLayer.clientHeight : 1);
+      positionPage();
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    },{signal,capture:true,passive:false});
+    window.addEventListener('pointerdown',event => {
+      if (onSurface(event) && event.button === 0) drag = {id:event.pointerId,y:event.clientY};
+    },{capture:true,signal});
+    window.addEventListener('pointermove',event => {
+      if (drag?.id !== event.pointerId) return;
+      offset += drag.y-event.clientY;
+      drag.y = event.clientY;
+      positionPage();
+    },{capture:true,signal});
+    for (const type of ['pointerup','pointercancel']) window.addEventListener(type,() => {
+      drag = undefined;
+    },{capture:true,signal});
+
+    const toolbarHidden = () => !!nativeZoomButton()?.closest('[aria-hidden="true"]');
+    const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve));
+    async function changeZoom(side, target = index + (side === 'right' ? 1 : 0)) {
+      if (busy || zoomChanging || smartPanel() || !spread.length || signal.aborted) return;
+      const exiting = side === zoomSide && side !== 'navigate';
+      const switching = zoomSide && !exiting;
+      const outside = target < index || target > last;
+      const keepToolbar = !toolbarHidden();
+      let preview;
+      zoomChanging = true;
+      resetTop();
+      host.setAttribute('data-active','');
+      releasePage();
+      if (switching) {
+        host.setAttribute('data-zoom-switch','');
+        preview = (spread[target-index] || current() || spread[0]).cloneNode(false);
+        preview.className = 'zoom-preview';
+        preview.removeAttribute('style');
+        root.append(preview);
+      }
+      try {
+        if (exiting) {
+          await setSiteZoom(false);
+          zoomSide = undefined;
+          if (current() && pageNumber(current()) !== target) await reach(target);
+          sizeBook();
+        } else {
+          if (outside) {
+            await setSiteZoom(false);
+            await show(target);
+            if (target < index || target > last) throw new Error('Page unavailable');
+          }
+          if (!current() || pageNumber(current()) !== target) {
+            try {
+              await reach(target,true);
+            } catch (error) {
+              if (!siteZoomed() || signal.aborted) throw error;
+              await setSiteZoom(false);
+              await reach(target);
+            }
+          }
+          if (signal.aborted) return;
+          await setSiteZoom(true);
+          alignPage(current());
+          zoomSide = isWide(spread[0]) || isSingleCover(spread,index) ? 'single' :
+            target === index ? 'left' : 'right';
+        }
+        resetTop();
+        await nextFrame();
+        resetTop();
+        await nextFrame();
+        resetTop();
+        const active = current();
+        if (active) nativePage = pageNumber(active);
+        if (keepToolbar && toolbarHidden() && !signal.aborted) {
+          imageLayer.parentElement?.querySelector('[aria-label="Toggle UI"]')?.click();
+        }
+      } catch (error) {
+        if (!signal.aborted) console.warn('Comic Spread:',error.message);
+        if (!siteZoomed()) zoomSide = undefined;
+      } finally {
+        zoomChanging = false;
+        preview?.remove();
+        host.removeAttribute('data-zoom-switch');
+        if (!signal.aborted) reconcile();
+      }
+    }
+
+    function restoreZoomButton() {
+      for (const button of zoomButtons) button.remove();
+      zoomButtons = [];
+      zoomOriginal?.removeAttribute('data-comic-spread-native-zoom');
+      zoomOriginal = undefined;
+    }
+
+    function updateZoomButtons() {
+      const original = nativeZoomButton();
+      if (!original || !spread.length || smartPanel() || (siteZoomed() && !zoomSide)) {
+        restoreZoomButton();
+        return;
+      }
+      const sides = isWide(spread[0]) || isSingleCover(spread,index) ? ['single'] : ['left','right'];
+      if (zoomOriginal !== original || zoomButtons.length !== sides.length || zoomButtons.some(button => !button.isConnected)) {
+        restoreZoomButton();
+        zoomOriginal = original;
+        original.setAttribute('data-comic-spread-native-zoom','');
+        zoomButtons = sides.map(side => {
+          const button = original.cloneNode(false);
+          button.removeAttribute('data-comic-spread-native-zoom');
+          button.removeAttribute('id');
+          button.dataset.comicZoom = '';
+          button.addEventListener('click',event => {
+            event.stopPropagation();
+            void changeZoom(side);
+          },{signal});
+          return button;
+        });
+        original.after(...zoomButtons);
+      }
+      zoomButtons.forEach((button,i) => {
+        const side = sides[i];
+        const selected = zoomSide === side;
+        const state = side + ':' + selected;
+        button.disabled = original.disabled || (side === 'right' && !spread[1]);
+        if (button.dataset.comicZoom === state) return;
+        button.dataset.comicZoom = state;
+        const page = side === 'single' ? 'page' : side + ' page';
+        const label = selected ? 'Zoom out ' + page : 'Zoom ' + page;
+        button.setAttribute('aria-label',label);
+        button.setAttribute('aria-pressed',String(selected));
+        button.title = label;
+        // Keep the viewer's global SVG fill and stroke rules outside the icon.
+        const icon = document.createElement('span');
+        icon.style.cssText = 'all:initial;display:flex;color:white;pointer-events:none';
+        icon.attachShadow({mode:'open'}).innerHTML = bookIcon(side === 'right',selected);
+        button.replaceChildren(icon);
+      });
+    }
 
     function close() {
       if (signal.aborted) return;
       lifetime.abort();
       animation?.cancel();
       resize.disconnect();
+      restoreZoomButton();
       sync.disconnect();
       menuItem?.remove();
       document.adoptedStyleSheets = document.adoptedStyleSheets.filter(sheet => sheet !== nativeStyle);
@@ -266,7 +513,7 @@
     }
     host.addEventListener('close-reader',close,{signal});
 
-    function readPage(number) {
+    function readPage(number,probeZoom=false) {
       return new Promise((resolve,reject) => {
         let timer;
         const settle = (error,image) => {
@@ -293,15 +540,19 @@
         observer.observe(document.body,{subtree:true, childList:true, attributes:true, attributeFilter:['src','alt']});
         document.addEventListener('load',check,true);
         signal.addEventListener('abort',abort,{once:true});
-        timer = setTimeout(() => settle(new Error('The page took too long to load. Try again.')),7000);
+        const timeout = () => settle(new Error('Page load timed out. Please try again.'));
+        timer = probeZoom ? setTimeout(() => {
+          if (current() && pageNumber(current()) === number) timer = setTimeout(timeout,6500);
+          else timeout();
+        },500) : setTimeout(timeout,7000);
         check();
       });
     }
 
-    async function reach(number) {
-      while (!signal.aborted && location.pathname === route && !nativeMode()) {
+    async function reach(number,allowZoom=false) {
+      while (!signal.aborted && location.pathname === route && !smartPanel() && (allowZoom || !siteZoomed())) {
         const visible = current();
-        if (!visible) throw new Error('Could not find the current page.');
+        if (!visible) throw new Error('Current page unavailable.');
         const active = pageNumber(visible);
         if (active === number) {
           const copy = await readPage(number);
@@ -315,8 +566,8 @@
         const labels = forward ? ['Next page','Next'] : ['Previous page','Previous'];
         const control = labels.map(label => document.querySelector('[aria-label="' + label + '"]'))
           .find(element => element && !element.disabled && element.getAttribute('aria-disabled') !== 'true');
-        if (!control) throw new Error("Could not find the site's page controls.");
-        const moved = readPage(active + step);
+        if (!control) throw new Error('Page controls unavailable.');
+        const moved = readPage(active + step,allowZoom && siteZoomed());
         nativeClick = true;
         try {
           control.click();
@@ -325,11 +576,11 @@
         }
         await moved;
       }
-      throw new Error('This comic is no longer open.');
+      throw new Error('Reader closed.');
     }
 
     function isSingleCover(images,number) {
-      return images.length === 1 && (number === 1 || number === total) && !isWide(images[0]);
+      return number === 1 && images.length === 1 && !isWide(images[0]);
     }
 
     const regularPageRatio = .655;
@@ -400,12 +651,11 @@
       const earlierPage = forward ? index : target;
       const laterPage = forward ? target : index;
       const opensCover = isSingleCover(earlier,earlierPage);
-      const closesCover = isSingleCover(later,laterPage);
       const earlierSize = bookSize(earlier,earlierPage);
       const laterSize = bookSize(later,laterPage);
       const laterWide = isWide(later[0]);
       const earlierNeedsBlank = earlier.length === 1 && !opensCover && !earlierWide;
-      const laterNeedsBlank = later.length === 1 && !closesCover && !laterWide;
+      const laterNeedsBlank = later.length === 1 && !laterWide;
       const left = place(opensCover ? null : earlier[0],earlierWide ? 'page half left' : 'page left');
       const right = place(laterWide ? later[0] : later[1],laterWide ? 'page half right' : 'page right');
       if (laterNeedsBlank) right.append(blankPaper(later[0]));
@@ -539,7 +789,7 @@
       if (ambient) {
         ambient.animate([
           {left:opensCover ? 'calc(50% - 36px)' : '-36px',right:'-36px'},
-          {left:'-36px',right:closesCover ? 'calc(50% - 36px)' : '-36px'}
+          {left:'-36px',right:'-36px'}
         ],timing);
       }
       if (seam) {
@@ -554,12 +804,11 @@
       if (opensCover) {
         right.animate([{opacity:0},{opacity:0,offset:.24},{opacity:1,offset:.62},{opacity:1}],timing);
       }
-      if (closesCover) left.animate([{opacity:1},{opacity:1,offset:.40},{opacity:0}],timing);
       const scaleX = laterSize.width / earlierSize.width;
       const scaleY = laterSize.height / earlierSize.height;
       const stackFrames = [
         {transform:'scale(1,1) translateX(' + (opensCover ? -25 : 0) + '%)'},
-        {transform:'scale(' + scaleX + ',' + scaleY + ') translateX(' + (closesCover ? 25 : 0) + '%)'}
+        {transform:'scale(' + scaleX + ',' + scaleY + ') translateX(0%)'}
       ];
       if (flatLayer) flatLayer.animate(stackFrames,timing);
       animation = stack.animate(stackFrames,timing);
@@ -574,7 +823,7 @@
         if (direction <= 0) target = await spreadStart(target);
         const firstImage = await reach(target);
         const images = [firstImage];
-        if (target > 1 && target + 1 < total && !isWide(firstImage)) {
+        if (target > 1 && target < total && !isWide(firstImage)) {
           if (!landscape.get(target + 1)) {
             const adjacent = await reach(target + 1);
             if (!isWide(adjacent)) images.push(adjacent);
@@ -599,12 +848,20 @@
           close();
         }
       } finally {
+        host.removeAttribute('data-initializing');
         busy = false;
         if (!signal.aborted) reconcile();
       }
     }
 
     function turn(direction) {
+      if (zoomChanging) return true;
+      if (zoomSide && siteZoomed() && !smartPanel()) {
+        const target = index + (zoomSide === 'right' ? 1 : 0) + direction;
+        if (target < 1 || target > total) return false;
+        void changeZoom('navigate',target);
+        return true;
+      }
       if (nativeMode()) return false;
       if (busy) return true;
       if (index === null) return false;
@@ -619,11 +876,34 @@
         close();
         return;
       }
+      if (zoomChanging) return;
       if (nativeMode()) {
         host.removeAttribute('data-active');
         animation?.cancel();
-        nativePage = null;
+        const visible = current();
+        if (smartPanel()) releasePage();
+        else if (zoomSide && visible && visible !== aligned) alignPage(visible);
+        if (zoomSide && smartPanel()) zoomSide = undefined;
+        if (zoomSide && visible && visible.complete && visible.naturalWidth && pageNumber(visible) !== nativePage) {
+          const target = pageNumber(visible);
+          nativePage = target;
+          if (target < index || target > last) {
+            void changeZoom('navigate',target);
+            return;
+          }
+          resetTop();
+          alignPage(visible);
+          zoomSide = target === index ? 'left' : 'right';
+        }
+        if (!zoomSide) nativePage = null;
+        updateZoomButtons();
         return;
+      }
+      if (zoomSide) {
+        releasePage();
+        resetTop();
+        zoomSide = undefined;
+        host.setAttribute('data-active','');
       }
       const image = current();
       if (busy || !image || !image.complete || !image.naturalWidth) return;
@@ -638,6 +918,7 @@
         return;
       }
       const number = pageNumber(image);
+      updateZoomButtons();
       if (number !== nativePage) void show(number);
     }
 
@@ -672,6 +953,12 @@
           event.preventDefault();
           event.stopImmediatePropagation();
         }
+        return;
+      }
+      if (zoomSide && event.key === 'Escape') {
+        void changeZoom(zoomSide);
+        event.preventDefault();
+        event.stopImmediatePropagation();
         return;
       }
       if (!['ArrowLeft','ArrowRight'].includes(event.key) || event.altKey || event.ctrlKey || event.metaKey) return;
